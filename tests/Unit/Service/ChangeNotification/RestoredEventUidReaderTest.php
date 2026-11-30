@@ -5,6 +5,7 @@ namespace OCA\SendentSynchroniser\Tests\Unit\Service\ChangeNotification;
 
 use OCA\DAV\CalDAV\CalDavBackend;
 use OCA\SendentSynchroniser\Service\ChangeNotification\RestoredEventUidReader;
+use OCP\IDBConnection;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -22,13 +23,17 @@ class RestoredEventUidReaderTest extends TestCase {
 	/** @var LoggerInterface&MockObject */
 	private $logger;
 
+	/** @var IDBConnection&MockObject */
+	private $db;
+
 	private RestoredEventUidReader $reader;
 
 	protected function setUp(): void {
 		parent::setUp();
 		$this->backend = $this->createMock(CalDavBackend::class);
 		$this->logger = $this->createMock(LoggerInterface::class);
-		$this->reader = new RestoredEventUidReader($this->backend, $this->logger);
+		$this->db = $this->createMock(IDBConnection::class);
+		$this->reader = new RestoredEventUidReader($this->backend, $this->logger, $this->db);
 	}
 
 	/** The short row of a restore event: no id and no uid. */
@@ -176,7 +181,66 @@ class RestoredEventUidReaderTest extends TestCase {
 	#[DataProvider('objectRowsWithoutAUsableFileName')]
 	public function testWithoutAUsableFileNameTheBackendIsNotAsked(?array $objectRow): void {
 		$this->backend->expects($this->never())->method('getCalendarObject');
+		$this->db->expects($this->never())->method('beginTransaction');
 
 		$this->assertNull($this->reader->uidFor(42, $objectRow));
+	}
+
+	// ── The savepoint around the read ───────────────────────────────────
+
+	/**
+	 * Makes the connection and the backend write each call to one list.
+	 *
+	 * @param list<string> $steps
+	 */
+	private function logTheSteps(array &$steps, ?\Throwable $failure = null): void {
+		foreach (['beginTransaction' => 'begin', 'commit' => 'commit', 'rollBack' => 'rollback'] as $method => $step) {
+			$this->db->method($method)->willReturnCallback(function () use (&$steps, $step): void {
+				$steps[] = $step;
+			});
+		}
+		$this->backend->method('getCalendarObject')->willReturnCallback(
+			function () use (&$steps, $failure): array {
+				$steps[] = 'read';
+				if ($failure !== null) {
+					throw $failure;
+				}
+				return self::backendRow('b7c1f0e2-meeting');
+			}
+		);
+	}
+
+	public function testTheReadRunsInItsOwnNestedTransaction(): void {
+		$steps = [];
+		$this->logTheSteps($steps);
+
+		$this->assertSame('b7c1f0e2-meeting', $this->reader->uidFor(42, self::restoredRow()));
+		$this->assertSame(['begin', 'read', 'commit'], $steps);
+	}
+
+	public function testAFailedReadRollsBackToItsSavepoint(): void {
+		// Without the rollback, PostgreSQL refuses each later statement of
+		// the restore, also when the error was caught.
+		$steps = [];
+		$this->logTheSteps($steps, new \RuntimeException('db down'));
+
+		$this->assertNull($this->reader->uidFor(42, self::restoredRow()));
+		$this->assertSame(['begin', 'read', 'rollback'], $steps);
+	}
+
+	public function testAFailureOfTheSavepointItselfIsAlsoCaught(): void {
+		$this->db->method('beginTransaction')->willThrowException(new \RuntimeException('no savepoint'));
+		$this->db->expects($this->never())->method('rollBack');
+		$this->backend->expects($this->never())->method('getCalendarObject');
+		$this->logger->expects($this->once())->method('warning');
+
+		$this->assertNull($this->reader->uidFor(42, self::restoredRow()));
+	}
+
+	public function testAFailedRollbackIsAlsoCaught(): void {
+		$this->backend->method('getCalendarObject')->willThrowException(new \RuntimeException('db down'));
+		$this->db->method('rollBack')->willThrowException(new \RuntimeException('connection lost'));
+
+		$this->assertNull($this->reader->uidFor(42, self::restoredRow()));
 	}
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace OCA\SendentSynchroniser\Service\ChangeNotification;
 
 use OCA\DAV\CalDAV\CalDavBackend;
+use OCP\IDBConnection;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -14,16 +15,17 @@ use Psr\Log\LoggerInterface;
  * This is the only class that calls the backend for the UID. The backend is
  * not public Nextcloud API.
  *
- * A UID is extra data, so this class never throws: a failed read gives no
- * UID and the row is still written. This does not protect the restore from
- * a failed query. On PostgreSQL a failed query stops the transaction also
- * when the error is caught.
+ * A UID is extra data, so a failed read must not stop the row or the user's
+ * restore. This class never throws, and the read has its own savepoint: on
+ * PostgreSQL a failed query stops the transaction also when the error is
+ * caught, and only a rollback to a savepoint makes it usable again.
  */
 class RestoredEventUidReader {
 
 	public function __construct(
 		private CalDavBackend $backend,
 		private LoggerInterface $logger,
+		private IDBConnection $db,
 	) {}
 
 	/**
@@ -46,7 +48,7 @@ class RestoredEventUidReader {
 		$calendarType = is_numeric($type) ? (int)$type : CalDavBackend::CALENDAR_TYPE_CALENDAR;
 
 		try {
-			$event = $this->backend->getCalendarObject($calendarId, $uri, $calendarType);
+			$event = $this->readInSavepoint($calendarId, $uri, $calendarType);
 		} catch (\Throwable $e) {
 			$this->logger->warning('Failed to read event from backend', ['exception' => $e, 'app' => 'sendentsynchroniser']);
 			return null;
@@ -57,5 +59,25 @@ class RestoredEventUidReader {
 			return null;
 		}
 		return $uid;
+	}
+
+	/**
+	 * Inside the transaction of the restore, Nextcloud makes this nested
+	 * transaction a SAVEPOINT. A failed read rolls back to it and leaves the
+	 * user's transaction usable.
+	 *
+	 * @return array<string, mixed>|null the event as the backend gives it
+	 */
+	private function readInSavepoint(int $calendarId, string $uri, int $calendarType): ?array {
+		$this->db->beginTransaction();
+		try {
+			$event = $this->backend->getCalendarObject($calendarId, $uri, $calendarType);
+			$this->db->commit();
+		} catch (\Throwable $e) {
+			$this->db->rollBack();
+			throw $e;
+		}
+
+		return $event;
 	}
 }
