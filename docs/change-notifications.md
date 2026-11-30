@@ -30,6 +30,10 @@ over CalDAV/CardDAV `sync-collection`. A signal carries a principal, a
 collection type, a collection URI and a sync token — never an iCalendar or
 vCard body, never a subject line, never a contact's details.
 
+For a change of a calendar event, the change feed also names the event: its
+file name and, when known, its UID. It still holds no event content. Section 8
+explains these per-event rows.
+
 Two transports exist and share one underlying change ledger. When
 `notify_push` (Nextcloud's push/websocket app) is installed and healthy,
 signals reach the Connector over a websocket within a second or two of the
@@ -483,3 +487,61 @@ a second row or a spurious duplicate signal. The Connector's own fetch is
 idempotent regardless, so a duplicate event costs nothing beyond a
 sequence number that gets consumed slightly faster than the raw event
 count would suggest.
+
+## 8. Per-event rows
+
+For each change of a calendar event, the app writes one more row to the
+change feed. This per-event row tells the Connector which event changed, so
+the Connector can fetch that one event and does not have to wait for its
+next sync of the full calendar. The row per calendar is written as before.
+
+**What a row holds.** The owner of the calendar, the calendar, the file name
+of the event (for example `one.ics`), the kind of change (created, updated
+or deleted) and, when the app knows it, the UID of the event. It holds no
+event content: no title, no time, no attendees. Only the bot account and an
+administrator can read the feed, as before.
+
+**Which changes get a row.** Events in each calendar of a user the Connector
+syncs. The app does not know which calendars the Connector syncs, so the
+Connector filters. There are no per-event rows for subscriptions, federated
+calendars or contacts.
+
+**Storage.** The rows are in their own table, `oc_sndntsync_evt_changes`.
+This table is not the same as the table with one row per collection, which
+does not grow with the number of changes. The new table gets one row for
+each event change of each sync user. The same maintenance background job
+that the feed already uses removes the rows that are older than 3 days. It
+does this on each cron run. The 3 days are a fixed value, not a setting. As
+an example, 1,000 users with 30 event changes each per day give about
+90,000 small rows in the table (1,000 × 30 × 3 days). The events that the
+Connector itself writes to a calendar also make rows, so the real number is
+higher. The number of collections that `cn-status` shows does not
+include these rows.
+
+The table is cleaned only if Nextcloud background jobs run. If cron does not
+run, the table continues to grow.
+
+The rows of one user are removed at once when the user is deleted, when the
+user is no longer a sync user, or when the user is invalidated.
+
+**After 3 days.** A Connector that was off for more than 3 days gets the
+per-event rows that are still there, and nothing tells it that older rows
+were removed. No change is lost: the row per calendar is never removed, and
+the Connector's own sync on a timer gets the changes. That timer sync must
+stay on.
+
+**Upgrade.** The upgrade to this version adds database migrations for the
+new table. The normal Nextcloud upgrade runs them. There is no new setting
+and no new occ command.
+
+**If a row cannot be written.** The save of the user is never stopped. The
+app writes "Failed to record a DAV change for the Connector" to the
+Nextcloud log, and the Connector gets the change with its timer sync. If the
+removal of old rows fails, the log shows "Event-row prune failed" and the
+next cron run tries again.
+
+**Without a distributed cache.** With Redis (or another distributed cache),
+the app sends a row a second time when a read of the feed could have missed
+it. Without one, the app cannot know this, and the Connector's re-read of
+the last part of the feed is the only protection. This is the same as for
+the rows per calendar.
