@@ -130,8 +130,9 @@ The same change can come as two per-event rows. When a read passed a row
 before the save of that row was complete, the app adds a second row for the
 same change, with a higher q. The first row is not changed, and you can get
 the two rows. The overlap of rule 1 and a second page of the same read can
-also give a row again, with the same q. Rows are never skipped. Make it safe
-to process a per-event row two times.
+also give a row again, with the same q. With a distributed cache, a row that
+commits late is not skipped: it comes again as a second row. Make it safe to
+process a per-event row two times.
 
 ### Retention
 - Per-event rows are removed 3 days after they were written. Per-calendar and
