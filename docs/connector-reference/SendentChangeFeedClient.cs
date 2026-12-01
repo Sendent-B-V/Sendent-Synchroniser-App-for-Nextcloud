@@ -10,6 +10,7 @@
 //   - a notify_push hint (the bare text frame "sendent_sync") means "check now"
 //   - a check pages GET /notify/changes from our own cursor
 //   - on (re)connect: check; without a live websocket: check every poll_interval
+//   - with a live websocket: one check on a slow timer also (a hint can be lost)
 //   - a slow full reconcile regardless of transport
 //
 // Implemented here:
@@ -22,11 +23,16 @@
 //   - contract rule 1 paging: overlap on the first request of a check only,
 //     overlap re-reads skipped by sequence (q), cursor persisted after each
 //     page, per instance
-//   - polling while the websocket is not live, reconcile timer
+//   - polling while the websocket is not live, the timer check while it is
+//     live (contract rule 3), reconcile timer
+//   - the two kinds of row in a page: a per-event row (it has o and k) goes
+//     to HandleChangedEventAsync, a per-calendar or address-book row goes to
+//     HandleChangedCollectionAsync as before
 //
 // Left to the Connector (virtual hooks): HandleChangedCollectionAsync (the
-// CalDAV/CardDAV sync-collection with the token YOU stored), cursor storage,
-// the reconcile itself, and logging.
+// CalDAV/CardDAV sync-collection with the token YOU stored),
+// SyncsCalendar and HandleChangedEventAsync (the fetch of one event), cursor
+// storage, the reconcile itself, and logging.
 
 using System;
 using System.Collections.Generic;
@@ -59,18 +65,36 @@ namespace Sendent.Connector.ChangeFeed
             [JsonPropertyName("instance")] public string Instance { get; init; } = ""; // keys the stored cursor
         }
 
-        /// <summary>One changed collection. p = owner principal — the user.</summary>
+        /// <summary>
+        /// One row of the feed. p = owner principal — the user. There are two
+        /// kinds: a per-calendar or address-book row ("this collection
+        /// changed") and a per-event row ("this event changed"). A per-event
+        /// row has o and k; see IsEventRow.
+        /// </summary>
         public sealed record ChangeRef
         {
             [JsonPropertyName("p")] public string PrincipalUri { get; init; } = "";
             [JsonPropertyName("t")] public string CollectionType { get; init; } = ""; // "caldav" | "carddav"
             [JsonPropertyName("u")] public string CollectionUri { get; init; } = "";
             [JsonPropertyName("c")] public bool CollectionChanged { get; init; }      // created/deleted/share changed
-            [JsonPropertyName("q")] public long Seq { get; init; }                    // this version's sequence number
+            [JsonPropertyName("q")] public long Seq { get; init; }                    // the sequence number of this row
+
+            // Per-event rows only. Null on a per-calendar or address-book row.
+            [JsonPropertyName("o")] public string? EventFileName { get; init; }       // e.g. "one.ics"; a file name, not a path
+            [JsonPropertyName("k")] public string? EventChangeKind { get; init; }     // "created" | "updated" | "deleted"
+            // The UID of the event. Null when the app does not know it: do not rely on it.
+            [JsonPropertyName("i")] public string? EventUid { get; init; }
+
+            /// <summary>
+            /// True for a per-event row. The feed has no other marker: a row
+            /// with both o and k is a per-event row.
+            /// </summary>
+            public bool IsEventRow => EventFileName is not null && EventChangeKind is not null;
 
             /// <summary>
             /// The Nextcloud user id — the feed only emits "principals/users/&lt;uid&gt;".
             /// URL-encode it (and CollectionUri) when building the DAV URL.
+            /// This is not the UID of an event; that is EventUid.
             /// </summary>
             public string Uid => PrincipalUri.StartsWith("principals/users/", StringComparison.Ordinal)
                 ? PrincipalUri["principals/users/".Length..]
@@ -93,6 +117,13 @@ namespace Sendent.Connector.ChangeFeed
 
         /// <summary>While polling, how often to re-read /config to notice notify_push coming back.</summary>
         protected virtual TimeSpan ConfigRefreshInterval => TimeSpan.FromMinutes(5);
+
+        /// <summary>
+        /// Contract rule 3: how often to check while the websocket is live. A
+        /// hint can be lost, and the periodic hint of the server depends on
+        /// its cron.
+        /// </summary>
+        protected virtual TimeSpan ConnectedCheckInterval => TimeSpan.FromMinutes(5);
 
         /// <summary>Contract rule 5.</summary>
         protected virtual TimeSpan ReconcileInterval => TimeSpan.FromHours(6);
@@ -122,6 +153,10 @@ namespace Sendent.Connector.ChangeFeed
         // overlap read can return again. Without it every check would re-sync
         // every collection changed within the last reread_overlap sequences.
         private readonly Dictionary<(string, string, string), long> _handled = new();
+        // The sequence numbers of the per-event rows already handed over. Not
+        // in _handled: one calendar has many per-event rows, and a late row
+        // with a lower number than its neighbours must not be dropped.
+        private readonly HashSet<long> _handledEventRows = new();
 
         /// <param name="nextcloudUrl">e.g. https://cloud.example.com/</param>
         /// <param name="botUser">the service account set with occ sendentsynchroniser:cn-setup --bot-user</param>
@@ -162,6 +197,7 @@ namespace Sendent.Connector.ChangeFeed
                 CheckLoopAsync(ct),
                 PushLoopAsync(config, ct),
                 PollLoopAsync(ct),
+                ConnectedCheckLoopAsync(ct),
                 ReconcileLoopAsync(ct));
         }
 
@@ -181,6 +217,23 @@ namespace Sendent.Connector.ChangeFeed
         /// reconcile picks it up again.
         /// </summary>
         protected virtual Task HandleChangedCollectionAsync(ChangeRef changeRef, CancellationToken ct) => Task.CompletedTask;
+
+        /// <summary>
+        /// TODO: return true only for a calendar you sync (Uid, CollectionUri).
+        /// The feed sends per-event rows for every calendar of a sync user, so
+        /// the filter is here. Per-calendar rows are not filtered by this.
+        /// </summary>
+        protected virtual bool SyncsCalendar(ChangeRef eventRow) => true;
+
+        /// <summary>
+        /// TODO: enqueue the work for one event: fetch the file EventFileName
+        /// in the calendar (Uid, CollectionUri) for "created" and "updated",
+        /// remove your copy for "deleted". Must be safe to do two times: the
+        /// feed can send one change as two rows with different sequence
+        /// numbers. The per-calendar row of the same change comes also, before
+        /// or after this row, and still goes to HandleChangedCollectionAsync.
+        /// </summary>
+        protected virtual Task HandleChangedEventAsync(ChangeRef eventRow, CancellationToken ct) => Task.CompletedTask;
 
         /// <summary>Every ReconcileInterval. TODO: sync-collection for every collection you sync, spread out (contract rule 5).</summary>
         protected virtual Task ReconcileAsync(CancellationToken ct) => Task.CompletedTask;
@@ -267,11 +320,23 @@ namespace Sendent.Connector.ChangeFeed
                     _lastCursor = await LoadCursorAsync(_instance, ct);
                     since = Math.Max(0, _lastCursor - _overlap);
                     _handled.Clear();
+                    _handledEventRows.Clear();
                     continue;
                 }
 
                 foreach (var changeRef in page.Refs)
                 {
+                    if (changeRef.IsEventRow)
+                    {
+                        // No two rows have the same sequence number, so the
+                        // number alone tells a re-read of the same row.
+                        if (_handledEventRows.Add(changeRef.Seq) && SyncsCalendar(changeRef))
+                        {
+                            await HandleChangedEventAsync(changeRef, ct);
+                        }
+                        continue;
+                    }
+
                     var key = (changeRef.PrincipalUri, changeRef.CollectionType, changeRef.CollectionUri);
                     if (_handled.TryGetValue(key, out var handledSeq) && handledSeq >= changeRef.Seq)
                     {
@@ -311,6 +376,8 @@ namespace Sendent.Connector.ChangeFeed
             {
                 _handled.Remove(key);
             }
+            // A per-event row at or below the next start is not read again.
+            _handledEventRows.RemoveWhere(seq => seq <= nextStart);
 
             OnCheckCompleted(_lastCursor, handedOver);
         }
@@ -416,8 +483,8 @@ namespace Sendent.Connector.ChangeFeed
                     return; // closed by the server
                 }
                 // The socket also carries the bot's own notify_file/
-                // notify_activity/notify_notification frames and the settings
-                // page's "sendent_sync_ping" — only the bare hint matters.
+                // notify_activity/notify_notification frames — only the bare
+                // hint matters.
                 if (frame == messageName)
                 {
                     RequestCheck();
@@ -431,6 +498,18 @@ namespace Sendent.Connector.ChangeFeed
             while (await SleepAsync(TimeSpan.FromSeconds(_pollIntervalSeconds), ct))
             {
                 if (!_pushConnected)
+                {
+                    RequestCheck();
+                }
+            }
+        }
+
+        /// <summary>Contract rule 3: the timer check while the websocket is live.</summary>
+        private async Task ConnectedCheckLoopAsync(CancellationToken ct)
+        {
+            while (await SleepAsync(ConnectedCheckInterval, ct))
+            {
+                if (_pushConnected)
                 {
                     RequestCheck();
                 }
