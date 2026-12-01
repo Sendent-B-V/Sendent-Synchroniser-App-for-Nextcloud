@@ -10,6 +10,7 @@
 //   - a notify_push hint (the bare text frame "sendent_sync") means "check now"
 //   - a check pages GET /notify/changes from our own cursor
 //   - on (re)connect: check; without a live websocket: check every poll_interval
+//   - with a live websocket: one check on a slow timer also (a hint can be lost)
 //   - a slow full reconcile regardless of transport
 //
 // Implemented here:
@@ -22,7 +23,8 @@
 //   - contract rule 1 paging: overlap on the first request of a check only,
 //     overlap re-reads skipped by sequence (q), cursor persisted after each
 //     page, per instance
-//   - polling while the websocket is not live, reconcile timer
+//   - polling while the websocket is not live, the timer check while it is
+//     live (contract rule 3), reconcile timer
 //   - the two kinds of row in a page: a per-event row (it has o and k) goes
 //     to HandleChangedEventAsync, a per-calendar or address-book row goes to
 //     HandleChangedCollectionAsync as before
@@ -116,6 +118,13 @@ namespace Sendent.Connector.ChangeFeed
         /// <summary>While polling, how often to re-read /config to notice notify_push coming back.</summary>
         protected virtual TimeSpan ConfigRefreshInterval => TimeSpan.FromMinutes(5);
 
+        /// <summary>
+        /// Contract rule 3: how often to check while the websocket is live. A
+        /// hint can be lost, and the periodic hint of the server depends on
+        /// its cron.
+        /// </summary>
+        protected virtual TimeSpan ConnectedCheckInterval => TimeSpan.FromMinutes(5);
+
         /// <summary>Contract rule 5.</summary>
         protected virtual TimeSpan ReconcileInterval => TimeSpan.FromHours(6);
 
@@ -188,6 +197,7 @@ namespace Sendent.Connector.ChangeFeed
                 CheckLoopAsync(ct),
                 PushLoopAsync(config, ct),
                 PollLoopAsync(ct),
+                ConnectedCheckLoopAsync(ct),
                 ReconcileLoopAsync(ct));
         }
 
@@ -473,8 +483,8 @@ namespace Sendent.Connector.ChangeFeed
                     return; // closed by the server
                 }
                 // The socket also carries the bot's own notify_file/
-                // notify_activity/notify_notification frames and the settings
-                // page's "sendent_sync_ping" — only the bare hint matters.
+                // notify_activity/notify_notification frames — only the bare
+                // hint matters.
                 if (frame == messageName)
                 {
                     RequestCheck();
@@ -488,6 +498,18 @@ namespace Sendent.Connector.ChangeFeed
             while (await SleepAsync(TimeSpan.FromSeconds(_pollIntervalSeconds), ct))
             {
                 if (!_pushConnected)
+                {
+                    RequestCheck();
+                }
+            }
+        }
+
+        /// <summary>Contract rule 3: the timer check while the websocket is live.</summary>
+        private async Task ConnectedCheckLoopAsync(CancellationToken ct)
+        {
+            while (await SleepAsync(ConnectedCheckInterval, ct))
+            {
+                if (_pushConnected)
                 {
                     RequestCheck();
                 }
