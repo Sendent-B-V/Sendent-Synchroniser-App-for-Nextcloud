@@ -205,8 +205,10 @@ class UserController extends Controller {
 	public function invalidateSelf() {
 
 		$credentials = $this->credentialStore->getLoginCredentials();
-		$resp = $this->invalidate($credentials->getUID(), Constants::USER_STATUS_NOCONSENT);
-		return $resp;
+		// Do not route this through invalidate(): that one is admin-only and takes
+		// the user from the request, while any user may call this one.
+		$response = $this->syncUserService->invalidateUser($credentials->getUID(), Constants::USER_STATUS_NOCONSENT);
+		return new JSONResponse($response);
 	}
 
 	/**
