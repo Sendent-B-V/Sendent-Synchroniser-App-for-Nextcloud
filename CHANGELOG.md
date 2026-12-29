@@ -48,7 +48,7 @@ Synchronise your Office 365 calendar and contacts with Nextcloud Caldav and Card
 
 - The clean-up targets the calendar that actually contains legacy `X-SENDENT` data, found by scanning the user's calendars, rather than a configured "default" calendar. No calendar URI or display name is matched, so localised calendars ("Persoonlijk", "Persönlich") are handled correctly. When legacy data is found in more than one calendar the clean-up is not offered and a warning is logged naming them, rather than guessing which to delete. Calendars in the trash bin are ignored.
 
-## Unreleased
+## 2.2.2 - 2026-12-29
 
 ### Security
 - Retracting consent now always applies to the logged-in user only. A `userId` sent with the request is ignored.
