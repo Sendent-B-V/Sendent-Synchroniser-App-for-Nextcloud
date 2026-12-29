@@ -26,6 +26,7 @@ if (adminEl) {
 		trashbinScrubEnabled: (state.trashbinScrubEnabled as string) || 'false',
 		mailAppInstalled: state.mailAppInstalled || false,
 		notificationsAppInstalled: state.notificationsAppInstalled || false,
+		emailLockSetting: (state.emailLockSetting as string | null) ?? null,
 	})
 
 	const pinia = createPinia()

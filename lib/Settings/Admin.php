@@ -6,6 +6,7 @@ use OCP\App\IAppManager;
 use OCP\AppFramework\Http\TemplateResponse;
 use OCP\AppFramework\Services\IAppConfig;
 use OCP\AppFramework\Services\IInitialState;
+use OCP\IConfig;
 use OCP\IGroupManager;
 use OCP\IL10N;
 use OCP\Settings\ISettings;
@@ -32,13 +33,17 @@ class Admin implements ISettings {
 	/** @var IL10N */
 	private $l;
 
+	/** @var IConfig */
+	private $config;
+
 	public function __construct(
 		IAppManager $appManager,
 		IGroupManager $groupManager,
 		IInitialState $initialState,
 		IAppConfig $appConfig,
 		SyncUserService $syncUserService,
-		IL10N $l) {
+		IL10N $l,
+		IConfig $config) {
 
 		$this->appConfig = $appConfig;
 		$this->appManager = $appManager;
@@ -46,6 +51,7 @@ class Admin implements ISettings {
 		$this->initialState = $initialState;
 		$this->syncUserService = $syncUserService;
 		$this->l = $l;
+		$this->config = $config;
 
 	}
 
@@ -118,7 +124,31 @@ class Admin implements ISettings {
 		$params['graphApiMode'] = $this->appConfig->getAppValue(Constants::DISABLE_ITIP_IMIP_KEY, Constants::DISABLE_ITIP_IMIP_DEFAULT);
 		$params['trashbinScrubEnabled'] = $this->appConfig->getAppValue(Constants::TRASHBIN_SCRUB_KEY, Constants::TRASHBIN_SCRUB_DEFAULT);
 
+		$params['emailLockSetting'] = $this->getEmailLockSetting();
+
 		return $params;
+	}
+
+	/**
+	 * The connector finds a user's mailbox by the Nextcloud email address, so
+	 * users should not be able to change it. An email template replaces that
+	 * address, which makes the lock unnecessary.
+	 *
+	 * @return string|null the system setting to turn off, or null if nothing needs to change
+	 */
+	private function getEmailLockSetting(): ?string {
+		if ($this->appConfig->getAppValue('emailTemplate', '') !== '') {
+			return null;
+		}
+
+		$canChange = $this->config->getSystemValueBool('allow_user_to_change_display_name', true);
+		// Nextcloud 28 has no separate setting: there the display name setting also covers the email.
+		if (!method_exists(\OC\User\User::class, 'canChangeEmail')) {
+			return $canChange ? 'allow_user_to_change_display_name' : null;
+		}
+
+		$canChange = $this->config->getSystemValueBool('allow_user_to_change_email', $canChange);
+		return $canChange ? 'allow_user_to_change_email' : null;
 	}
 
 	/**

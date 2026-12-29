@@ -18,6 +18,26 @@
 		<!-- Tab 1: General — read-only summary cards.
 			 License *management* (activate/clear) lives on Tab 3 only. -->
 		<section v-if="tab === 'general'" class="admin-tab-panel">
+			<div v-if="emailLockSetting" class="admin-warning" role="alert">
+				<h3 class="admin-warning__title">
+					{{ t('sendentsynchroniser', 'Users can change their own email address') }}
+				</h3>
+				<p>
+					{{ t('sendentsynchroniser', 'Sendent Sync uses the email address in Nextcloud to find the Exchange mailbox of a user. Only administrators should be able to change it. Otherwise, a user can be linked to a mailbox that is not theirs.') }}
+				</p>
+				<p>{{ t('sendentsynchroniser', 'To fix this:') }}</p>
+				<ol class="admin-warning__steps">
+					<li>
+						{{ t('sendentsynchroniser', 'Run this command on the Nextcloud server:') }}
+						<code class="admin-warning__code">occ config:system:set {{ emailLockSetting }} --type boolean --value false</code>
+						{{ t('sendentsynchroniser', 'Or add this line to config/config.php:') }}
+						<code class="admin-warning__code">'{{ emailLockSetting }}' => false,</code>
+					</li>
+					<li>{{ t('sendentsynchroniser', 'Check that the current email address of each sync user is correct.') }}</li>
+					<li>{{ t('sendentsynchroniser', 'Reload this page. The warning is gone when the setting is active.') }}</li>
+				</ol>
+			</div>
+
 			<div class="admin-overview">
 				<div class="admin-overview__card">
 					<div class="admin-overview__label">
@@ -103,6 +123,8 @@ defineProps<{
 	trashbinScrubEnabled: string
 	mailAppInstalled: boolean
 	notificationsAppInstalled: boolean
+	/** System setting that still lets users change their email address, or null. */
+	emailLockSetting: string | null
 }>()
 
 const tab = ref<'general' | 'sync'>('general')
@@ -182,6 +204,41 @@ onMounted(() => {
 
 .admin-tab-panel {
 	display: block;
+}
+
+.admin-warning {
+	border: 1px solid var(--color-border, #ccc);
+	border-inline-start: 4px solid var(--color-element-warning, #f57c00);
+	border-radius: 6px;
+	padding: 16px;
+	margin-bottom: 24px;
+}
+.admin-warning__title {
+	font-size: 16px;
+	font-weight: 600;
+	margin: 0 0 8px;
+}
+.admin-warning p {
+	margin-bottom: 8px;
+}
+.admin-warning__steps {
+	margin: 0;
+	padding-inline-start: 20px;
+	list-style: decimal;
+}
+.admin-warning__steps li {
+	margin-bottom: 8px;
+}
+.admin-warning__code {
+	display: block;
+	width: fit-content;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+	padding: 6px 10px;
+	margin: 4px 0;
+	border-radius: 4px;
+	background: var(--color-background-dark, #ededed);
+	user-select: all;
 }
 
 .admin-overview {
