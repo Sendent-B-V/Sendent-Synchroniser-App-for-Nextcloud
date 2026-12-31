@@ -58,10 +58,11 @@ class LicenseApiController extends ApiController {
 		}
 	}
 	/**
-	 * @NoAdminRequired
 	 * @NoCSRFRequired
 	 *
-	 * Returns license status for group $ncgroup
+	 * Admin-only: returns the license status, including the license key and email.
+	 * The sync service reads it with its Nextcloud service account, which is an
+	 * administrator already because it also calls the admin-only user/actives.
 	 *
 	 * @return DataResponse
 	 */
@@ -96,7 +97,6 @@ class LicenseApiController extends ApiController {
 					// Reports license status
 					$email = $result[0]->getEmail();
 					$licensekey = $result[0]->getLicensekeytoken();
-					$this->logger->info('License key returned is: ' . $licensekey);
 					$dateExpiration = $result[0]->getDatelicenseend();
 					$dateLastCheck = $result[0]->getDatelastchecked();
 					$level = $result[0]->getLevel();
@@ -184,10 +184,10 @@ class LicenseApiController extends ApiController {
 		}
 	}
 /**
-	 * @NoAdminRequired
 	 * @NoCSRFRequired
 	 *
-	 * Returns license status for group $ncgroup
+	 * Admin-only: returns the license status, including the license key and email.
+	 * Used by the admin settings page; returns the raw license key.
 	 *
 	 * @return DataResponse
 	 */
@@ -223,7 +223,6 @@ class LicenseApiController extends ApiController {
 					// Reports license status
 					$email = $result[0]->getEmail();
 					$licensekey = $result[0]->getLicensekey();
-					$this->logger->info('License key returned is: ' . $licensekey);
 					$dateExpiration = $result[0]->getDatelicenseend();
 					$dateLastCheck = $result[0]->getDatelastchecked();
 					$level = $result[0]->getLevel();
