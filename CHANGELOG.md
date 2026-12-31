@@ -52,3 +52,8 @@ Synchronise your Office 365 calendar and contacts with Nextcloud Caldav and Card
 
 ### Security
 - Retracting consent now always applies to the logged-in user only. A `userId` sent with the request is ignored.
+
+## 2.2.3 - 2026-12-31
+
+### Fix
+- Minor improvements to license handling.
