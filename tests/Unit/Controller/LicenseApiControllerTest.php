@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace OCA\SendentSynchroniser\Tests\Unit\Controller;
 
-use OC\AppFramework\Utility\ControllerMethodReflector;
 use OCA\SendentSynchroniser\Controller\LicenseApiController;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 use OCP\AppFramework\Http\Attribute\PublicPage;
@@ -14,22 +13,24 @@ use PHPUnit\Framework\TestCase;
  * administrators may read it: the admin settings page and the sync service's
  * Nextcloud service account (an administrator, as it also calls user/actives).
  *
- * The check goes through Nextcloud's own ControllerMethodReflector, the class
- * SecurityMiddleware uses, so it covers both docblock annotations and attributes.
+ * SecurityMiddleware honours both docblock annotations and PHP attributes, so
+ * both are checked. Plain PHP reflection is used instead of Nextcloud's
+ * ControllerMethodReflector::hasAnnotationOrAttribute(), which only exists
+ * from Nextcloud 32 on.
  */
 class LicenseApiControllerTest extends TestCase {
-	private function reflect(string $method): ControllerMethodReflector {
-		$controller = (new \ReflectionClass(LicenseApiController::class))->newInstanceWithoutConstructor();
-		// Resolved through the server container: its constructor differs between Nextcloud versions.
-		$reflector = \OCP\Server::get(ControllerMethodReflector::class);
-		$reflector->reflect($controller, $method);
-		return $reflector;
+	private function hasAnnotationOrAttribute(\ReflectionMethod $method, string $annotation, string $attributeClass): bool {
+		if ($method->getAttributes($attributeClass) !== []) {
+			return true;
+		}
+		$docComment = $method->getDocComment();
+		return $docComment !== false && preg_match('/@' . preg_quote($annotation, '/') . '\b/', $docComment) === 1;
 	}
 
-	private function assertAdminOnly(string $method): void {
-		$reflector = $this->reflect($method);
-		$this->assertFalse($reflector->hasAnnotationOrAttribute('NoAdminRequired', NoAdminRequired::class), $method . ' must be admin-only');
-		$this->assertFalse($reflector->hasAnnotationOrAttribute('PublicPage', PublicPage::class), $method . ' must require a login');
+	private function assertAdminOnly(string $methodName): void {
+		$method = new \ReflectionMethod(LicenseApiController::class, $methodName);
+		$this->assertFalse($this->hasAnnotationOrAttribute($method, 'NoAdminRequired', NoAdminRequired::class), $methodName . ' must be admin-only');
+		$this->assertFalse($this->hasAnnotationOrAttribute($method, 'PublicPage', PublicPage::class), $methodName . ' must require a login');
 	}
 
 	public function testLicenseStatusIsAdminOnly(): void {
